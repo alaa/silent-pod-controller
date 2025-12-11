@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: silent-pod-controller
+  namespace: services
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: silent-pod-controller
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: silent-pod-controller
+subjects:
+  - kind: ServiceAccount
+    name: silent-pod-controller
+    namespace: services
+roleRef:
+  kind: ClusterRole
+  name: silent-pod-controller
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: silent-pod-controller
+  namespace: services
+  labels:
+    app: silent-pod-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: silent-pod-controller
+  template:
+    metadata:
+      labels:
+        app: silent-pod-controller
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: silent-pod-controller
+      containers:
+        - name: monitor
+          image: alaa/spc:0.0.3
+          ports:
+            - containerPort: 9090
+              name: metrics
+          env:
+            - name: NAMESPACE
+              value: "services"
+            - name: POD_FILTER
+              value: "kuma"
+            - name: CHECK_INTERVAL
+              value: "600s" # check every 10 minutes
+            - name: SILENCE_WINDOW
+              value: "600s" # report silent pod after 10 minutes of no logs
+            - name: RESTART_AFTER
+              value: "3600s" # restart silent pods after 1 hour
+            - name: METRICS_PORT
+              value: "9090"
+          resources:
+            requests:
+              cpu: 1000m
+              memory: 1Gi
+            limits:
+              cpu: 2000m
+              memory: 4Gi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          securityContext:
+            # runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: silent-pod-controller
+  namespace: services
+  labels:
+    app: silent-pod-controller
+spec:
+  ports:
+    - port: 9090
+      targetPort: 9090
+      name: metrics
+  selector:
+    app: silent-pod-controller
+---
+# Optional: ServiceMonitor for Prometheus Operator
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: silent-pod-controller
+  namespace: services
+  labels:
+    app: silent-pod-controller
+spec:
+  selector:
+    matchLabels:
+      app: silent-pod-controller
+  endpoints:
+    - port: metrics
+      interval: 30s
